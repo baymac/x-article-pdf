@@ -7,3 +7,4 @@ auth/*
 !auth/.gitkeep
 .env
 creds/*
+.DS_Store
