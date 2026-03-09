@@ -5,6 +5,7 @@ dist/
 *.egg-info/
 auth/*
 !auth/.gitkeep
+out/
 .env
 creds/*
 .DS_Store

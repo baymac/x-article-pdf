@@ -1,23 +1,20 @@
 [project]
-name = "scrape-luma"
+name = "x-scraper"
 version = "0.1.0"
-description = "Scrape Luma event guest lists and X/Twitter bios to Google Sheets"
+description = "Export X longform articles to PDF with a saved X browser session"
 requires-python = ">=3.13"
 dependencies = [
     "typer>=0.15",
     "rich>=13",
     "playwright>=1.49",
-    "gspread>=6",
-    "google-auth>=2",
-    "pydantic>=2",
 ]
 
 [project.scripts]
-scrape-luma = "scrape_luma.cli:app"
+x-scraper = "x_scraper.cli:app"
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/scrape_luma"]
+packages = ["src/x_scraper"]

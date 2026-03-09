@@ -1,91 +1,125 @@
-# scrape-luma
+# x-scraper
 
-Scrape Luma event guest lists + X/Twitter bios. Prints results to terminal (Google Sheets export coming later).
+`x-scraper` is a focused CLI for exporting X longform articles to PDF. It reuses a locally saved X browser session, loads the article in Playwright, extracts the article body into a print-safe standalone document, inlines user-added media, and renders the result to PDF.
 
 ## Setup
 
+`uv` is a fast Python package and environment manager. It handles dependency installation, virtualenv management, and command execution for this project. The recommended workflow uses `uv`.
+
+Install `uv` first:
+
 ```bash
-cd scrape-luma
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+Then set up the project:
+
+```bash
 uv sync
 uv run playwright install chromium
 ```
 
-## Login Sessions
+## Commands
 
-Both Luma and X require browser login sessions saved locally. These are one-time steps (re-run if sessions expire).
-
-### 1. Luma Login (required for private guest lists)
+### Log into X
 
 ```bash
-uv run scrape-luma luma-login
+uv run x-scraper login
 ```
 
-A browser window opens to `lu.ma/signin`. Log in with your account. The session is saved to `auth/luma_browser_state.json` automatically once login completes.
+This opens a real browser window to `https://x.com/login`. After you complete login, the tool saves the browser state to `auth/x_browser_state.json`.
 
-### 2. X/Twitter Login (required for bio scraping)
+### Export an article to PDF
 
 ```bash
-uv run scrape-luma x-login
+uv run x-scraper article-pdf "https://x.com/i/articles/your-article-id"
 ```
 
-Same flow — browser opens to `x.com/login`, you log in manually, session is saved to `auth/x_browser_state.json`.
+If you do not pass `--output`, PDFs are written to `out/` automatically.
 
-## Usage
-
-### Scrape event + X bios (full pipeline)
+You can also pass an explicit output path:
 
 ```bash
-uv run scrape-luma scrape "https://lu.ma/your-event-slug"
+uv run x-scraper article-pdf "https://x.com/handle/article/123" -o ./article.pdf
 ```
 
-This will:
-1. Open the Luma event page (using your saved Luma session)
-2. Extract the guest list (names, X handles)
-3. Visit each guest's X profile (using your saved X session)
-4. Print a table with Name, X Handle, Bio, Location, Followers
+Supported URL shapes:
+- `https://x.com/i/articles/...`
+- `https://x.com/<handle>/article/...`
+- `https://x.com/<handle>/status/...` when the loaded page actually renders longform article content
 
-### Scrape guest list only (skip X)
+## Architecture
 
-```bash
-uv run scrape-luma scrape "https://lu.ma/your-event-slug" --skip-x
+### Runtime flow
+
+`article-pdf` follows a narrow pipeline:
+
+1. `x_scraper.cli` validates that a saved X session exists and forwards the URL to the exporter.
+2. `x_scraper.x_scraper.x_article_to_pdf()` launches Chromium with the saved `storage_state`.
+3. The exporter opens the target URL and rejects it if X redirects to login or if the rendered page does not look like longform content.
+4. `_prepare_media_for_print()` scrolls the page and waits for lazy assets to hydrate before extraction.
+5. `_extract_article_document()` clones the highest-signal article container from the live DOM, removes X chrome, filters out avatars/icons/emoji, and inlines the remaining article media as data URLs.
+6. A second Playwright page receives the standalone HTML document and prints it to PDF.
+
+### Module layout
+
+```text
+src/x_scraper/
+├── __main__.py
+├── cli.py
+├── config.py
+└── x_scraper.py
 ```
 
-### Multiple events
+Responsibilities:
 
-```bash
-uv run scrape-luma scrape "https://lu.ma/event-1" "https://lu.ma/event-2"
-```
+- [src/x_scraper/cli.py](/Users/parichay/dev/scrape-luma/src/x_scraper/cli.py)
+  Defines the Typer app and the public CLI commands: `login` and `article-pdf`.
+- [src/x_scraper/config.py](/Users/parichay/dev/scrape-luma/src/x_scraper/config.py)
+  Holds project paths and browser/login timeouts.
+- [src/x_scraper/x_scraper.py](/Users/parichay/dev/scrape-luma/src/x_scraper/x_scraper.py)
+  Implements X session management, article detection, media preparation, DOM extraction, asset inlining, and PDF rendering.
+- [src/x_scraper/__main__.py](/Users/parichay/dev/scrape-luma/src/x_scraper/__main__.py)
+  Module entrypoint for the package.
 
-### Options
+### Session model
 
-| Flag | Default | Description |
-|------|---------|-------------|
-| `--no-headless` | headless | Show the browser window (useful for debugging) |
-| `--skip-x` | off | Skip X/Twitter bio scraping |
-| `--max-guests N` | 0 (all) | Limit number of guests scraped |
-| `--delay-min` | 3.0 | Min seconds between X profile visits |
-| `--delay-max` | 7.0 | Max seconds between X profile visits |
+- Login is interactive by design. The exporter does not automate credentials.
+- Session state is stored in `auth/x_browser_state.json`.
+- The browser profile directory lives under `auth/x_profile/`.
+- Default PDF output goes to `out/`, which is created on demand.
+- If X redirects to `/login` or `/i/flow/login`, the command fails fast and asks for `x-scraper login`.
 
-## How It Works
+### Article detection model
 
-- **Luma scraping**: Playwright opens the event page with your logged-in session. It intercepts the API responses that Luma's frontend fetches (Next.js app), extracting guest data from JSON. Falls back to DOM scraping if API interception yields nothing.
-- **X scraping**: For each guest with an X handle, visits `x.com/{handle}` using `data-testid` selectors to extract bio, location, website, and follower count. Random delays between visits to avoid rate limiting.
-- **Session storage**: Browser state (cookies, localStorage) is saved as JSON files in `auth/`. These are gitignored.
+The exporter does not trust the URL path alone. It accepts article-like URLs, then validates the rendered DOM:
 
-## File Structure
+- waits for `article` or `main article` content to exist
+- checks for longform signals such as an `Article` label, substantial text length, or enough paragraph nodes
+- rejects ordinary tweet/status pages that do not render longform content
 
-```
-scrape-luma/
-├── pyproject.toml
-├── auth/                        # gitignored - saved browser sessions
-│   ├── luma_browser_state.json
-│   └── x_browser_state.json
-├── creds/                       # gitignored - Google service account
-└── src/scrape_luma/
-    ├── cli.py                   # Typer CLI commands
-    ├── config.py                # Paths, timing constants
-    ├── models.py                # Pydantic data models
-    ├── luma_scraper.py          # Luma guest list scraping + login
-    ├── x_scraper.py             # X/Twitter profile scraping + login
-    └── sheets.py                # Google Sheets writer (not wired up yet)
-```
+This is why `/status/...` links can work when X uses that route for longform pages.
+
+### Media extraction model
+
+The PDF is not generated from X's live layout directly. Instead, the exporter builds its own print document:
+
+- forces lazy images to load
+- walks the article subtree and selects the highest-value content container
+- keeps likely article images, primarily large `pbs.twimg.com/media/...` assets and `tweetPhoto` media
+- removes non-content assets such as avatars, emoji sprites, SVG icons, and other X interface chrome
+- fetches remote media through the logged-in browser context and converts them to data URLs so the PDF renderer has self-contained assets
+
+This architecture is why article images survive printing more reliably than a plain browser `printToPDF` call against the live X page.
+
+### Failure modes
+
+The command intentionally fails early in a few cases:
+
+- no saved X session
+- expired X session
+- target URL is not on `x.com`
+- rendered page does not appear to be an X longform article
+- X DOM changes enough that the article container or media selectors are no longer valid
+
+When the last case happens, the fix usually belongs in the heuristics inside [src/x_scraper/x_scraper.py](/Users/parichay/dev/scrape-luma/src/x_scraper/x_scraper.py).
